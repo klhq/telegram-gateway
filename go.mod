@@ -8,7 +8,10 @@ require (
 	golang.org/x/time v0.15.0
 )
 
-require golang.org/x/text v0.28.0 // indirect
+require (
+	github.com/kylelemons/godebug v1.1.0 // indirect
+	golang.org/x/text v0.28.0 // indirect
+)
 
 require (
 	github.com/beorn7/perks v1.0.1 // indirect

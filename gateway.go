@@ -161,22 +161,27 @@ type ReceiverResponse struct {
 	ShowAlert bool   `json:"show_alert,omitempty"`
 }
 
-// requireAuth is middleware that validates the Bearer token in the Authorization header.
-// If GatewayAPIKey is empty the gateway is running in unauthenticated mode (warned at startup).
+// requireAuth resolves the caller's key to a client, attaches the client to
+// the request context, and records the request's final status per client.
 func (gw *Gateway) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if gw.Config.GatewayAPIKey == "" {
-			// Auth not configured — allow through (operator was warned at startup)
-			next(w, r)
+		rec := &statusRecorder{ResponseWriter: w}
+		client, ok := authenticate(gw.Config, r.Header.Get("Authorization"))
+		if !ok {
+			client = unauthenticatedClient
+		}
+		defer func() {
+			status := rec.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			metricSendRequests.WithLabelValues(strconv.Itoa(status), client).Inc()
+		}()
+		if !ok {
+			gw.writeError(rec, http.StatusUnauthorized, "Unauthorized")
 			return
 		}
-		authorization := r.Header.Get("Authorization")
-		expected := "Bearer " + gw.Config.GatewayAPIKey
-		if authorization != expected {
-			gw.writeError(w, http.StatusUnauthorized, "Unauthorized")
-			return
-		}
-		next(w, r)
+		next(rec, r.WithContext(context.WithValue(r.Context(), clientContextKey{}, client)))
 	}
 }
 
@@ -233,7 +238,7 @@ func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 			gw.writeError(w, http.StatusTooManyRequests, "Rate limit exceeded")
 			return
 		}
-		slog.Warn("Send request canceled while waiting for a rate-limit slot", "chat_id", req.ChatID, "correlation_id", correlationID)
+		slog.Warn("Send request canceled while waiting for a rate-limit slot", "chat_id", req.ChatID, "client", clientFrom(r.Context()), "correlation_id", correlationID)
 		gw.writeError(w, http.StatusServiceUnavailable, "Request canceled before sending")
 		return
 	}
@@ -241,7 +246,7 @@ func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 	sentMsg, err := gw.sendMessage(ctx, req)
 	if err != nil {
 		status, message, retryAfter := sendFailure(err)
-		slog.Error("Error sending message via Telegram", "error", err, "status", status, "chat_id", req.ChatID, "correlation_id", correlationID)
+		slog.Error("Error sending message via Telegram", "error", err, "status", status, "chat_id", req.ChatID, "client", clientFrom(r.Context()), "correlation_id", correlationID)
 		if retryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -257,7 +262,6 @@ func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
-	metricSendRequests.WithLabelValues("200").Inc()
 }
 
 // StartUpdateLoop starts the long-polling loop to get updates from Telegram
@@ -519,7 +523,6 @@ func (gw *Gateway) writeError(w http.ResponseWriter, statusCode int, message str
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
 	_ = json.NewEncoder(w).Encode(ErrorResponse{Error: message})
-	metricSendRequests.WithLabelValues(strconv.Itoa(statusCode)).Inc()
 }
 
 // HandleHealth handles GET /health requests (Liveness check)

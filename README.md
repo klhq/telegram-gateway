@@ -54,7 +54,8 @@ Container deployments keep routes and rate limits in `config.json`. The standard
 | `telegram_bot_token` | String | Legacy inline bot token. One token source is required after configuration sources are applied. | N/A |
 | `telegram_chat_id` | Integer | Optional default target chat ID. | `0` |
 | `port` | String | Port for the gateway server to listen on. | `8000` |
-| `gateway_api_key` | String | Legacy inline bearer token for `POST /send`. Secure mode requires one API key source. | N/A |
+| `gateway_api_key` | String | Legacy inline bearer token for `POST /send`. Callers using it are the client `legacy`. Secure mode requires this key or at least one entry in `clients`. | N/A |
+| `clients` | Map | Named callers of `/send`, each with its own key from `api_key_env` or `api_key_file`. See [Client keys](#client-keys). | `{}` |
 | `webhook_secret` | String | Optional shared secret key for signing forwarded callback webhooks (HMAC-SHA256). | N/A |
 | `log_level` | String | Log verbosity filter: `DEBUG`, `INFO`, `WARN`, `ERROR`. | `INFO` |
 | `routes` | Map | Dynamic mapping of payload prefixes to target backend URLs. | `{}` |
@@ -131,7 +132,7 @@ Set either `ROUTES_JSON` or `ROUTES_FILE`. Startup fails if you set both. The le
    go run .
    ```
 
-The gateway refuses to start without `GATEWAY_API_KEY`. Set `INSECURE_DEV_MODE=true` only for an isolated development environment.
+The gateway refuses to start without `GATEWAY_API_KEY` or at least one entry in `clients`. Set `INSECURE_DEV_MODE=true` only for an isolated development environment.
 
 ### Running the published image
 
@@ -205,7 +206,23 @@ It uses [`docker/config.json`](docker/config.json).
 ## API Endpoints
 
 ### 1. Send Message (`POST /send`)
-Allows downstream services to send a message to a specific chat. If `gateway_api_key` is configured, client requests must supply the key: `Authorization: Bearer <gateway_api_key>`.
+Allows downstream services to send a message to a specific chat. Callers authenticate with `Authorization: Bearer <key>`, using either their own client key or `gateway_api_key`.
+
+#### Client keys
+Each service can have its own key, so the gateway knows who sent each message and one service's key can be revoked without touching the others. Keys come from the environment or a file, never from `config.json`:
+
+```json
+{
+  "clients": {
+    "btc-quant": { "api_key_env": "BTC_QUANT_GATEWAY_KEY" },
+    "notify": { "api_key_file": "/run/secrets/notify_gateway_key" }
+  }
+}
+```
+
+Client names are 1 to 32 characters of `a-z`, `0-9`, `_` and `-`, starting with a letter or digit. `legacy` and `unauthenticated` are reserved. Startup fails when a key source is unset or empty, or when two clients, or a client and `gateway_api_key`, share a key.
+
+Requests that use `gateway_api_key` keep working and count as the client `legacy`. To migrate a service, add its entry, give it the new key, and restart the gateway. When no service uses `gateway_api_key` any more, remove it.
 
 #### Request Schema
 * `chat_id` (Integer): Target chat. Defaults to `telegram_chat_id` if omitted.
@@ -314,7 +331,7 @@ Exposes telemetry indicators for scrapers (e.g. Prometheus):
 * `telegram_gateway_callback_forward_total`: Forwarded callback metrics.
 * `telegram_gateway_callback_forward_duration_seconds`: Hook latency histogram.
 * `telegram_gateway_message_forward_total`: Inbound message outcomes, labeled by `route` (`command:<name>`, `default` or `none`) and `status`.
-* `telegram_gateway_send_requests_total`: Outbound dispatch request metrics.
+* `telegram_gateway_send_requests_total`: `/send` requests, labeled by `status` and `client` (a client name, `legacy`, or `unauthenticated` for a rejected key).
 
 ---
 
