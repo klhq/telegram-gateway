@@ -53,6 +53,25 @@ func TestPublicConfigSchema(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:   "clients",
+			config: `{"clients":{"btc-quant":{"api_key_env":"QUANT_KEY"},"notify":{"api_key_file":"/run/secrets/notify"}}}`,
+		},
+		{
+			name:    "client with two key sources",
+			config:  `{"clients":{"a":{"api_key_env":"K","api_key_file":"/k"}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "client with an inline key",
+			config:  `{"clients":{"a":{"api_key":"secret"}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "reserved client name",
+			config:  `{"clients":{"legacy":{"api_key_env":"K"}}}`,
+			wantErr: true,
+		},
+		{
 			name:    "unknown property",
 			config:  `{"telegram_bot_token":"token","unknown":true}`,
 			wantErr: true,

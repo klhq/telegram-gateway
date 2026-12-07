@@ -52,6 +52,34 @@
       },
       "default": {}
     },
+    "clients": {
+      "type": "object",
+      "description": "Named callers of /send, each with its own API key read from the environment or a file. Callers using gateway_api_key are the client 'legacy'.",
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+        "not": { "enum": ["legacy", "unauthenticated"] }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "api_key_env": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Name of the environment variable holding this client's key."
+          },
+          "api_key_file": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Path of a file holding this client's key."
+          }
+        },
+        "oneOf": [
+          { "required": ["api_key_env"] },
+          { "required": ["api_key_file"] }
+        ]
+      }
+    },
     "message_routes": {
       "type": "object",
       "description": "Receivers for messages users send to the bot. Each receiver gets the Telegram update object as sent.",

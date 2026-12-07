@@ -92,12 +92,12 @@ func main() {
 	}
 	gw.lastPollSuccess.Store(time.Now().Unix())
 
-	if cfg.GatewayAPIKey == "" {
-		if os.Getenv("INSECURE_DEV_MODE") != "true" {
-			slog.Error("Security error: GATEWAY_API_KEY is not configured. To run unauthenticated for local development, set the environment variable INSECURE_DEV_MODE=true.")
-			os.Exit(1)
-		}
-		slog.Warn("WARNING: GATEWAY_API_KEY is not set — /send endpoint is running unauthenticated (INSECURE_DEV_MODE=true)")
+	if err := checkAuthMode(cfg, os.Getenv("INSECURE_DEV_MODE") == "true"); err != nil {
+		slog.Error("Security error", "error", err)
+		os.Exit(1)
+	}
+	if cfg.GatewayAPIKey == "" && len(cfg.ClientKeys) == 0 {
+		slog.Warn("WARNING: no API key is configured; /send is running unauthenticated (INSECURE_DEV_MODE=true)")
 	}
 
 	server := &http.Server{
