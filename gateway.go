@@ -161,34 +161,42 @@ type ReceiverResponse struct {
 	ShowAlert bool   `json:"show_alert,omitempty"`
 }
 
-// requireAuth resolves the caller's key to a client, attaches the client to
-// the request context, and records the request's final status per client.
+// requireAuth resolves the caller's key to a client, attaches the client and
+// a delivery record to the request context, and when the request ends records
+// its final status per client and writes its one delivery log line.
 func (gw *Gateway) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rec := &statusRecorder{ResponseWriter: w}
+		started := time.Now()
+		sw := &statusRecorder{ResponseWriter: w}
+		record := &sendRecord{}
 		client, ok := authenticate(gw.Config, r.Header.Get("Authorization"))
 		if !ok {
 			client = unauthenticatedClient
 		}
 		defer func() {
-			status := rec.status
+			status := sw.status
 			if status == 0 {
 				status = http.StatusOK
 			}
 			metricSendRequests.WithLabelValues(strconv.Itoa(status), client).Inc()
+			logSend(r.Context(), record, client, status, started)
 		}()
 		if !ok {
-			gw.writeError(rec, http.StatusUnauthorized, "Unauthorized")
+			record.err = "Unauthorized"
+			gw.writeError(sw, http.StatusUnauthorized, "Unauthorized")
 			return
 		}
-		next(rec, r.WithContext(context.WithValue(r.Context(), clientContextKey{}, client)))
+		ctx := context.WithValue(r.Context(), clientContextKey{}, client)
+		ctx = context.WithValue(ctx, sendRecordKey{}, record)
+		next(sw, r.WithContext(ctx))
 	}
 }
 
 // HandleSend handles POST /send requests and routes them to the Telegram Bot API
 func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
+	record := sendRecordFrom(r.Context())
 	if r.Method != http.MethodPost {
-		gw.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		gw.failSend(w, record, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
@@ -200,11 +208,12 @@ func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 		correlationID = generateCorrelationID("send")
 	}
 	w.Header().Set(HeaderCorrelationID, correlationID)
+	record.correlationID = correlationID
 
 	var req SendRequest
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(&req); err != nil {
-		gw.writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		gw.failSend(w, record, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
 
@@ -212,20 +221,21 @@ func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 		if gw.Config.TelegramChatID != 0 {
 			req.ChatID = gw.Config.TelegramChatID
 		} else {
-			gw.writeError(w, http.StatusBadRequest, "chat_id is required")
+			gw.failSend(w, record, http.StatusBadRequest, "chat_id is required")
 			return
 		}
 	}
+	record.setRequest(req)
 	if req.Text == "" {
-		gw.writeError(w, http.StatusBadRequest, "text is required")
+		gw.failSend(w, record, http.StatusBadRequest, "text is required")
 		return
 	}
 	if req.ParseMode != "" && req.ParseMode != "Markdown" && req.ParseMode != "MarkdownV2" && req.ParseMode != "HTML" {
-		gw.writeError(w, http.StatusBadRequest, "unsupported parse_mode")
+		gw.failSend(w, record, http.StatusBadRequest, "unsupported parse_mode")
 		return
 	}
 	if req.MessageThreadID < 0 {
-		gw.writeError(w, http.StatusBadRequest, "message_thread_id must be positive")
+		gw.failSend(w, record, http.StatusBadRequest, "message_thread_id must be positive")
 		return
 	}
 
@@ -235,25 +245,24 @@ func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 	if wait, err := gw.acquireSendSlot(ctx, req.ChatID); err != nil {
 		if errors.Is(err, errRateLimited) {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(wait)))
-			gw.writeError(w, http.StatusTooManyRequests, "Rate limit exceeded")
+			gw.failSend(w, record, http.StatusTooManyRequests, "Rate limit exceeded")
 			return
 		}
-		slog.Warn("Send request canceled while waiting for a rate-limit slot", "chat_id", req.ChatID, "client", clientFrom(r.Context()), "correlation_id", correlationID)
-		gw.writeError(w, http.StatusServiceUnavailable, "Request canceled before sending")
+		gw.failSend(w, record, http.StatusServiceUnavailable, "Request canceled before sending")
 		return
 	}
 
 	sentMsg, err := gw.sendMessage(ctx, req)
 	if err != nil {
 		status, message, retryAfter := sendFailure(err)
-		slog.Error("Error sending message via Telegram", "error", err, "status", status, "chat_id", req.ChatID, "client", clientFrom(r.Context()), "correlation_id", correlationID)
 		if retryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		}
-		gw.writeError(w, status, message)
+		gw.failSend(w, record, status, message)
 		return
 	}
 
+	record.messageID = sentMsg.MessageID
 	resp := SendResponse{
 		MessageID: sentMsg.MessageID,
 		ChatID:    sentMsg.Chat.ID,
@@ -517,6 +526,12 @@ func (gw *Gateway) answerCallback(callbackQueryID string, text string, showAlert
 	if err != nil {
 		slog.Error("Error answering callback query", "callback_query_id", callbackQueryID, "error", err)
 	}
+}
+
+// failSend records message as the request's error and writes it.
+func (gw *Gateway) failSend(w http.ResponseWriter, record *sendRecord, statusCode int, message string) {
+	record.err = message
+	gw.writeError(w, statusCode, message)
 }
 
 func (gw *Gateway) writeError(w http.ResponseWriter, statusCode int, message string) {
