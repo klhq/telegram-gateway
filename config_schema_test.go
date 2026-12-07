@@ -72,6 +72,15 @@ func TestPublicConfigSchema(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:   "webhook mode",
+			config: `{"mode":"webhook","webhook_url":"https://gateway.example.com","webhook_path":"/tg"}`,
+		},
+		{
+			name:    "unknown mode",
+			config:  `{"mode":"push"}`,
+			wantErr: true,
+		},
+		{
 			name:    "unknown property",
 			config:  `{"telegram_bot_token":"token","unknown":true}`,
 			wantErr: true,

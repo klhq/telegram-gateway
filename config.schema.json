@@ -107,6 +107,29 @@
     },
     "rate_limits": {
       "$ref": "#/$defs/rateLimits"
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["polling", "webhook"],
+      "default": "polling",
+      "description": "How updates arrive: long polling or a Telegram webhook."
+    },
+    "webhook_url": {
+      "type": "string",
+      "format": "uri",
+      "description": "Public base URL Telegram calls in webhook mode."
+    },
+    "webhook_path": {
+      "type": "string",
+      "minLength": 1,
+      "default": "/webhook",
+      "description": "Path the gateway serves for Telegram's webhook calls."
+    },
+    "telegram_webhook_secret": {
+      "type": "string",
+      "minLength": 1,
+      "writeOnly": true,
+      "description": "Legacy inline webhook secret. Prefer TELEGRAM_WEBHOOK_SECRET_FILE."
     }
   },
   "$defs": {

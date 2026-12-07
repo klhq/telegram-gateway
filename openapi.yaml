@@ -2,10 +2,10 @@ openapi: 3.0.3
 info:
   title: Telegram Gateway API
   description: |
-    A lightweight, high-performance, and generalized Telegram Gateway in Go.
-    It multiplexes message dispatching and dynamically routes callback queries and
-    inbound messages for multiple downstream strategies sharing a single Telegram Bot token.
-  version: 1.0.0
+    Lets several services share one Telegram bot. Services send through `/send`
+    without holding the bot token, and the gateway routes callback queries and
+    inbound messages back to the service that owns them.
+  version: 1.4.0
 servers:
   - url: http://localhost:8000
     description: Local gateway server
@@ -93,6 +93,38 @@ paths:
                   status:
                     type: string
                     example: ok
+
+  /ready:
+    get:
+      summary: Readiness Check
+      description: Returns 200 when updates arrived from Telegram (a poll or a webhook call) within the last 2 minutes, and 503 otherwise.
+      responses:
+        '200':
+          description: Receiving updates
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  seconds_since_poll:
+                    type: integer
+                    example: 12
+        '503':
+          description: Polling stalled or not started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: not_ready
+                  reason:
+                    type: string
+                    example: polling_stalled
 
   /metrics:
     get:
