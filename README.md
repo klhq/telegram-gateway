@@ -10,7 +10,7 @@ A lightweight, high-performance, and generalized Telegram Gateway in Go. It acts
 
 Multiple processes cannot run `getUpdates` concurrently using the same bot token without conflicting. The Telegram Gateway solves this by:
 1. Long-polling `getUpdates` from Telegram as the sole receiver.
-2. Routing callback queries dynamically to the appropriate local backend services based on custom payload prefixes.
+2. Routing callback queries dynamically to the appropriate local backend services based on custom payload prefixes, and routing messages users send to the bot by command.
 3. Enforcing client-side rate limits (global and per-chat) to avoid hitting Telegram's limits.
 4. Securing callback forwards using HMAC-SHA256 signatures.
 5. Providing a unified `/send` endpoint for all strategies to dispatch alerts.
@@ -58,6 +58,8 @@ Container deployments keep routes and rate limits in `config.json`. The standard
 | `webhook_secret` | String | Optional shared secret key for signing forwarded callback webhooks (HMAC-SHA256). | N/A |
 | `log_level` | String | Log verbosity filter: `DEBUG`, `INFO`, `WARN`, `ERROR`. | `INFO` |
 | `routes` | Map | Dynamic mapping of payload prefixes to target backend URLs. | `{}` |
+| `message_routes.commands` | Map | Bot command names (without `/`, 1 to 32 of `[a-z0-9_]`) mapped to receiver URLs for inbound messages. | `{}` |
+| `message_routes.default` | String | Receiver URL for inbound messages that match no command. When unset, those messages are dropped. | N/A |
 | `rate_limits.global_per_second` | Float | Maximum messages allowed bot-wide per second. | `30.0` |
 | `rate_limits.chat_per_second` | Float | Maximum messages allowed per individual chat per second. | `1.0` |
 
@@ -89,6 +91,7 @@ Example `config.json`:
 | `WEBHOOK_SECRET_FILE` | File containing the callback HMAC key. Overrides `WEBHOOK_SECRET` and `webhook_secret`. |
 | `ROUTES_JSON` | JSON object containing the complete callback route map. |
 | `ROUTES_FILE` | Path to a JSON file containing the complete callback route map. |
+| `MESSAGE_ROUTES_JSON` | JSON object that replaces `message_routes`. |
 | `TELEGRAM_CHAT_ID` | Overrides `telegram_chat_id`. |
 | `PORT` | Overrides `port`. |
 | `LOG_LEVEL` | Overrides `log_level`. |
@@ -101,6 +104,7 @@ The loader applies sources in this order:
 2. Apply direct environment variables.
 3. Read `*_FILE` secrets, which take precedence over direct secret variables.
 4. Apply `ROUTES_JSON` or `ROUTES_FILE`, replacing the route map from `config.json`.
+5. Apply `MESSAGE_ROUTES_JSON`, replacing `message_routes` from `config.json`.
 
 Set either `ROUTES_JSON` or `ROUTES_FILE`. Startup fails if you set both. The legacy `COMB_ARB_URL` and `BOOK_ARB_URL` variables remain supported; a generic route source replaces them.
 
@@ -258,16 +262,45 @@ Downstream clients must compute the HMAC of the raw request body using the share
 
 ---
 
-### 3. Prometheus Metrics (`GET /metrics`)
+### 3. Inbound Message Forwarding (Gateway -> Downstream)
+When a user sends the bot a message, the gateway picks a receiver from `message_routes`:
+
+1. If the text starts with `/<command>` or `/<command>@<bot username>` and `<command>` is in `message_routes.commands`, the message goes to that URL. Command names are matched case-insensitively. A command addressed to another bot does not match.
+2. Otherwise the message goes to `message_routes.default`, if set.
+3. Otherwise the gateway drops it.
+
+When `telegram_chat_id` is set, messages from other chats are dropped.
+
+The gateway POSTs the Telegram update object exactly as Telegram sent it, so the receiver sees every field, including ones this gateway does not model. Requests carry `X-Gateway-Signature` when `webhook_secret` is set, plus `X-Correlation-ID`. Transport errors and 5xx responses are retried up to 3 times within 5 seconds. The gateway ignores the response body, so reply through `/send`.
+
+The gateway asks Telegram only for `message` and `callback_query` updates.
+
+```json
+{
+  "update_id": 10000,
+  "message": {
+    "message_id": 42,
+    "from": {"id": 987654321, "is_bot": false, "first_name": "Dev"},
+    "chat": {"id": 123456789, "type": "private"},
+    "date": 1765100000,
+    "text": "/status now"
+  }
+}
+```
+
+---
+
+### 4. Prometheus Metrics (`GET /metrics`)
 Exposes telemetry indicators for scrapers (e.g. Prometheus):
-* `telegram_gateway_incoming_updates_total`: Incoming updates from Telegram.
+* `telegram_gateway_incoming_updates_total`: Incoming updates from Telegram, labeled by `type` (`message`, `callback` or `other`).
 * `telegram_gateway_callback_forward_total`: Forwarded callback metrics.
 * `telegram_gateway_callback_forward_duration_seconds`: Hook latency histogram.
+* `telegram_gateway_message_forward_total`: Inbound message outcomes, labeled by `route` (`command:<name>`, `default` or `none`) and `status`.
 * `telegram_gateway_send_requests_total`: Outbound dispatch request metrics.
 
 ---
 
-### 4. Health Check (`GET /health`)
+### 5. Health Check (`GET /health`)
 Returns `200 OK`:
 ```json
 {"status":"ok"}
