@@ -27,6 +27,7 @@ func clearConfigEnvironment(t *testing.T) {
 		"BOOK_ARB_URL",
 		"ROUTES_JSON",
 		"ROUTES_FILE",
+		"MESSAGE_ROUTES_JSON",
 		"MODE",
 		"WEBHOOK_URL",
 		"WEBHOOK_PATH",
@@ -437,4 +438,61 @@ func TestLoadConfigWebhook(t *testing.T) {
 			t.Errorf("expected default WebhookPath '/webhook', got %q", cfg.WebhookPath)
 		}
 	})
+}
+
+func TestLoadConfigMessageRoutes(t *testing.T) {
+	clearConfigEnvironment(t)
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	content := `{"telegram_bot_token":"token","message_routes":{"commands":{"status":"http://a:8080/messages"},"default":"http://b:8080/messages"}}`
+	if err := os.WriteFile(configPath, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.MessageRoutes.Commands["status"] != "http://a:8080/messages" || cfg.MessageRoutes.Default != "http://b:8080/messages" {
+		t.Fatalf("unexpected message routes: %#v", cfg.MessageRoutes)
+	}
+}
+
+func TestLoadConfigMessageRoutesJSONOverridesJSONConfig(t *testing.T) {
+	clearConfigEnvironment(t)
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	content := `{"telegram_bot_token":"token","message_routes":{"commands":{"old":"http://old:8080/m"},"default":"http://old:8080/m"}}`
+	if err := os.WriteFile(configPath, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MESSAGE_ROUTES_JSON", `{"commands":{"status":"http://new:8080/m"}}`)
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if len(cfg.MessageRoutes.Commands) != 1 || cfg.MessageRoutes.Commands["status"] != "http://new:8080/m" || cfg.MessageRoutes.Default != "" {
+		t.Fatalf("expected MESSAGE_ROUTES_JSON to replace message routes, got %#v", cfg.MessageRoutes)
+	}
+}
+
+func TestLoadConfigRejectsInvalidMessageRoutes(t *testing.T) {
+	tests := map[string]string{
+		"hyphenated command": `{"commands":{"strategy-a":"http://a/m"}}`,
+		"uppercase command":  `{"commands":{"Status":"http://a/m"}}`,
+		"empty command":      `{"commands":{"":"http://a/m"}}`,
+		"long command":       `{"commands":{"` + strings.Repeat("a", 33) + `":"http://a/m"}}`,
+		"empty command URL":  `{"commands":{"status":""}}`,
+		"not an object":      `null`,
+		"invalid JSON":       `{`,
+	}
+	for name, routes := range tests {
+		t.Run(name, func(t *testing.T) {
+			clearConfigEnvironment(t)
+			t.Setenv("TELEGRAM_BOT_TOKEN", "token")
+			t.Setenv("MESSAGE_ROUTES_JSON", routes)
+			if _, err := LoadConfig(filepath.Join(t.TempDir(), "missing.json")); err == nil {
+				t.Fatal("expected LoadConfig to fail")
+			}
+		})
+	}
 }

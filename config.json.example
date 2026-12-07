@@ -5,6 +5,11 @@
   "routes": {
     "strategy-a": "http://strategy-a:8080/telegram/callback"
   },
+  "message_routes": {
+    "commands": {
+      "status": "http://strategy-a:8080/telegram/message"
+    }
+  },
   "rate_limits": {
     "global_per_second": 30,
     "chat_per_second": 1

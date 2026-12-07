@@ -3,8 +3,8 @@ info:
   title: Telegram Gateway API
   description: |
     A lightweight, high-performance, and generalized Telegram Gateway in Go.
-    It multiplexes message dispatching and dynamically routes callback queries for
-    multiple downstream strategies sharing a single Telegram Bot token.
+    It multiplexes message dispatching and dynamically routes callback queries and
+    inbound messages for multiple downstream strategies sharing a single Telegram Bot token.
   version: 1.0.0
 servers:
   - url: http://localhost:8000
@@ -113,6 +113,35 @@ webhooks:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReceiverResponse'
+  MessageWebhook:
+    post:
+      summary: Forward Message to Receiver
+      description: |
+        Request the gateway sends to a receiver in `message_routes` when a user sends
+        the bot a message. A message whose text starts with `/<command>` or
+        `/<command>@<bot username>` goes to `message_routes.commands[<command>]`.
+        Any other message goes to `message_routes.default`, or is dropped when no
+        default is set.
+
+        The body is the Telegram update object exactly as Telegram sent it, so it
+        includes fields the gateway does not model. The signature works as it does
+        for callbacks. The gateway ignores the response body; reply through `/send`.
+      parameters:
+        - name: X-Gateway-Signature
+          in: header
+          description: Hex-encoded HMAC-SHA256 signature of the raw body computed using the shared secret.
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelegramUpdate'
+      responses:
+        '200':
+          description: Message accepted. Transport errors and 5xx responses are retried up to 3 attempts.
 
 components:
   securitySchemes:
@@ -216,6 +245,27 @@ components:
           type: string
           description: The raw callback data payload from the button clicked.
           example: "receiver-a:approve:ev1"
+
+    TelegramUpdate:
+      type: object
+      description: A Telegram Bot API Update object carrying a `message`, forwarded verbatim.
+      required: [update_id, message]
+      properties:
+        update_id:
+          type: integer
+        message:
+          type: object
+          description: A Telegram Message object.
+      additionalProperties: true
+      example:
+        update_id: 10000
+        message:
+          message_id: 42
+          from: {id: 987654321, is_bot: false, first_name: "Dev"}
+          chat: {id: 123456789, type: "private"}
+          date: 1765100000
+          text: "/status now"
+          entities: [{type: "bot_command", offset: 0, length: 7}]
 
     ReceiverResponse:
       type: object

@@ -30,6 +30,20 @@ func TestPublicConfigSchema(t *testing.T) {
 			config: `{"telegram_bot_token":"token","gateway_api_key":"key","webhook_secret":"secret"}`,
 		},
 		{
+			name:   "message routes",
+			config: `{"message_routes":{"commands":{"status":"http://a:8080/messages"},"default":"http://b:8080/messages"}}`,
+		},
+		{
+			name:    "message route command with hyphen",
+			config:  `{"message_routes":{"commands":{"strategy-a":"http://a:8080/messages"}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "unknown message_routes field",
+			config:  `{"message_routes":{"fallback":"http://a:8080/messages"}}`,
+			wantErr: true,
+		},
+		{
 			name:    "unknown property",
 			config:  `{"telegram_bot_token":"token","unknown":true}`,
 			wantErr: true,

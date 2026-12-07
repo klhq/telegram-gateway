@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand"
 	"net"
@@ -303,8 +304,7 @@ func (gw *Gateway) sendMessage(msg tgbotapi.MessageConfig, threadID int) (tgbota
 
 // StartUpdateLoop starts the long-polling loop to get updates from Telegram
 func (gw *Gateway) StartUpdateLoop(ctx context.Context) {
-	u := tgbotapi.NewUpdate(0)
-	u.Timeout = 30 // seconds
+	offset := 0
 
 	slog.Info("Starting Telegram updates polling loop...")
 	backoffAttempt := 0
@@ -314,7 +314,7 @@ func (gw *Gateway) StartUpdateLoop(ctx context.Context) {
 			slog.Info("Stopping Telegram updates polling loop...")
 			return
 		default:
-			updates, err := gw.Bot.GetUpdates(u)
+			updates, err := gw.fetchUpdates(offset)
 			if err != nil {
 				// If the loop was canceled during updates fetch, exit cleanly
 				select {
@@ -355,24 +355,16 @@ func (gw *Gateway) StartUpdateLoop(ctx context.Context) {
 			gw.lastPollSuccess.Store(time.Now().Unix())
 
 			for _, update := range updates {
-				// Record metric for incoming update
-				if update.CallbackQuery != nil {
-					metricIncomingUpdates.WithLabelValues("callback").Inc()
-				} else {
-					metricIncomingUpdates.WithLabelValues("other").Inc()
-				}
-
 				// Dispatch each update in its own goroutine so a slow or hanging
 				// downstream backend cannot stall the polling loop.
-				update := update // capture loop variable
 				gw.WG.Add(1)
-				go func(up tgbotapi.Update) {
+				go func(raw []byte) {
 					defer gw.WG.Done()
-					gw.HandleUpdate(up)
-				}(update)
+					gw.HandleRawUpdate(raw)
+				}(update.Raw)
 
-				if update.UpdateID >= u.Offset {
-					u.Offset = update.UpdateID + 1
+				if update.ID >= offset {
+					offset = update.ID + 1
 				}
 			}
 		}
@@ -472,81 +464,15 @@ func (gw *Gateway) forwardCallbackToReceiver(prefix string, targetURL string, pa
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	maxAttempts := 3
-	var lastErr error
-	var resp *http.Response
-
 	startTime := time.Now()
 	defer func() {
-		duration := time.Since(startTime).Seconds()
-		metricCallbackLatency.WithLabelValues(prefix).Observe(duration)
+		metricCallbackLatency.WithLabelValues(prefix).Observe(time.Since(startTime).Seconds())
 	}()
 
-	// If webhook secret is configured, pre-calculate HMAC-SHA256 signature once outside retry loop
-	var signature string
-	if gw.Config.WebhookSecret != "" {
-		mac := hmac.New(sha256.New, []byte(gw.Config.WebhookSecret))
-		mac.Write(bodyBytes)
-		signature = hex.EncodeToString(mac.Sum(nil))
-	}
-
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
-		if err != nil {
-			metricCallbackForward.WithLabelValues(prefix, "request_create_error").Inc()
-			return fmt.Errorf("failed to create request: %w", err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(HeaderCorrelationID, correlationID)
-		req.Header.Set(HeaderRequestID, correlationID)
-
-		if signature != "" {
-			req.Header.Set(HeaderGatewaySignature, signature)
-		}
-
-		resp, err = gw.Client.Do(req)
-		if err != nil {
-			lastErr = fmt.Errorf("request failed: %w", err)
-			if attempt < maxAttempts {
-				slog.Warn("Transient error forwarding callback, retrying...", "prefix", prefix, "attempt", attempt, "error", err, "correlation_id", correlationID)
-				select {
-				case <-time.After(time.Duration(attempt*100) * time.Millisecond):
-					continue
-				case <-ctx.Done():
-					metricCallbackForward.WithLabelValues(prefix, "timeout").Inc()
-					return fmt.Errorf("request timeout during retry: %w", ctx.Err())
-				}
-			}
-			metricCallbackForward.WithLabelValues(prefix, "transport_error").Inc()
-			return lastErr
-		}
-
-		// 5xx Server Errors are retryable; 4xx Client Errors are not
-		if resp.StatusCode >= 500 && resp.StatusCode <= 599 {
-			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("receiver returned status code %d", resp.StatusCode)
-			if attempt < maxAttempts {
-				slog.Warn("Receiver returned 5xx status code, retrying...", "prefix", prefix, "attempt", attempt, "status_code", resp.StatusCode, "correlation_id", correlationID)
-				select {
-				case <-time.After(time.Duration(attempt*100) * time.Millisecond):
-					continue
-				case <-ctx.Done():
-					metricCallbackForward.WithLabelValues(prefix, "timeout").Inc()
-					return fmt.Errorf("request timeout during retry: %w", ctx.Err())
-				}
-			}
-			metricCallbackForward.WithLabelValues(prefix, "status_"+strconv.Itoa(resp.StatusCode)).Inc()
-			return lastErr
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			defer resp.Body.Close()
-			metricCallbackForward.WithLabelValues(prefix, "status_"+strconv.Itoa(resp.StatusCode)).Inc()
-			return fmt.Errorf("receiver returned status code %d", resp.StatusCode)
-		}
-
-		// Successful 200 OK response
-		break
+	resp, outcome, err := gw.postWithRetry(ctx, targetURL, bodyBytes, correlationID)
+	if err != nil {
+		metricCallbackForward.WithLabelValues(prefix, outcome).Inc()
+		return err
 	}
 	defer resp.Body.Close()
 
@@ -563,6 +489,58 @@ func (gw *Gateway) forwardCallbackToReceiver(prefix string, targetURL string, pa
 	gw.answerCallback(payload.CallbackQueryID, rxResp.Text, rxResp.ShowAlert)
 	metricCallbackForward.WithLabelValues(prefix, "success_response").Inc()
 	return nil
+}
+
+// postWithRetry POSTs body to targetURL, signed when webhook_secret is set.
+// Transport errors and 5xx responses are retried up to three attempts; other
+// non-200 responses fail at once. On success the caller must close the
+// response body. On failure outcome is a short label for metrics.
+func (gw *Gateway) postWithRetry(ctx context.Context, targetURL string, body []byte, correlationID string) (resp *http.Response, outcome string, err error) {
+	var signature string
+	if gw.Config.WebhookSecret != "" {
+		mac := hmac.New(sha256.New, []byte(gw.Config.WebhookSecret))
+		mac.Write(body)
+		signature = hex.EncodeToString(mac.Sum(nil))
+	}
+
+	const maxAttempts = 3
+	for attempt := 1; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+		if err != nil {
+			return nil, "request_create_error", fmt.Errorf("failed to create request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(HeaderCorrelationID, correlationID)
+		req.Header.Set(HeaderRequestID, correlationID)
+		if signature != "" {
+			req.Header.Set(HeaderGatewaySignature, signature)
+		}
+
+		var retryErr error
+		resp, err := gw.Client.Do(req)
+		switch {
+		case err != nil:
+			retryErr, outcome = fmt.Errorf("request failed: %w", err), "transport_error"
+		case resp.StatusCode >= 500 && resp.StatusCode <= 599:
+			_ = resp.Body.Close()
+			retryErr, outcome = fmt.Errorf("receiver returned status code %d", resp.StatusCode), "status_"+strconv.Itoa(resp.StatusCode)
+		case resp.StatusCode != http.StatusOK:
+			_ = resp.Body.Close()
+			return nil, "status_" + strconv.Itoa(resp.StatusCode), fmt.Errorf("receiver returned status code %d", resp.StatusCode)
+		default:
+			return resp, "", nil
+		}
+
+		if attempt == maxAttempts {
+			return nil, outcome, retryErr
+		}
+		slog.Warn("Transient error forwarding to receiver, retrying...", "target_url", targetURL, "attempt", attempt, "error", retryErr, "correlation_id", correlationID)
+		select {
+		case <-time.After(time.Duration(attempt*100) * time.Millisecond):
+		case <-ctx.Done():
+			return nil, "timeout", fmt.Errorf("request timeout during retry: %w", ctx.Err())
+		}
+	}
 }
 
 // answerCallback calls Telegram's answerCallbackQuery method to acknowledge the callback
@@ -653,9 +631,9 @@ func (gw *Gateway) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var update tgbotapi.Update
-	if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
-		slog.Error("Failed to decode webhook JSON update", "error", err)
+	body, err := io.ReadAll(r.Body)
+	if err != nil || !json.Valid(body) {
+		slog.Error("Failed to read webhook JSON update", "error", err)
 		gw.writeError(w, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
@@ -665,10 +643,10 @@ func (gw *Gateway) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// Dispatch update handling asynchronously
 	gw.WG.Add(1)
-	go func(up tgbotapi.Update) {
+	go func() {
 		defer gw.WG.Done()
-		gw.HandleUpdate(up)
-	}(update)
+		gw.HandleRawUpdate(body)
+	}()
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -728,7 +706,8 @@ func (gw *Gateway) RegisterWebhook() error {
 	slog.Info("Configuring Telegram Webhook...", "url", fullWebhookURL)
 
 	params := tgbotapi.Params{
-		"url": fullWebhookURL,
+		"url":             fullWebhookURL,
+		"allowed_updates": allowedUpdates,
 	}
 	if gw.Config.TelegramWebhookSecret != "" {
 		params["secret_token"] = gw.Config.TelegramWebhookSecret

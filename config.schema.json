@@ -52,6 +52,31 @@
       },
       "default": {}
     },
+    "message_routes": {
+      "type": "object",
+      "description": "Receivers for messages users send to the bot. Each receiver gets the Telegram update object as sent.",
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "type": "object",
+          "description": "Map of bot command names (without the leading slash) to receiver HTTP URLs.",
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]{1,32}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "format": "uri"
+          }
+        },
+        "default": {
+          "type": "string",
+          "minLength": 1,
+          "format": "uri",
+          "description": "Receiver for messages that match no command."
+        }
+      }
+    },
     "rate_limits": {
       "$ref": "#/$defs/rateLimits"
     }

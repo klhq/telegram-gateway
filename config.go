@@ -22,6 +22,7 @@ type Config struct {
 	Port                  string            `json:"port"`
 	GatewayAPIKey         string            `json:"gateway_api_key"`
 	Routes                map[string]string `json:"routes"`
+	MessageRoutes         MessageRoutes     `json:"message_routes"`
 	RateLimits            RateLimits        `json:"rate_limits"`
 	WebhookSecret         string            `json:"webhook_secret"`
 	LogLevel              string            `json:"log_level"`
@@ -68,6 +69,12 @@ func LoadConfig(path string) (*Config, error) {
 	}
 
 	if err := applyRouteSources(&cfg); err != nil {
+		return nil, err
+	}
+	if err := applyMessageRouteSource(&cfg); err != nil {
+		return nil, err
+	}
+	if err := cfg.MessageRoutes.validate(); err != nil {
 		return nil, err
 	}
 
@@ -197,6 +204,23 @@ func applyRouteSources(cfg *Config) error {
 		return fmt.Errorf("%s must be a JSON object", source)
 	}
 	cfg.Routes = routes
+	return nil
+}
+
+// applyMessageRouteSource replaces message_routes with MESSAGE_ROUTES_JSON when it is set.
+func applyMessageRouteSource(cfg *Config) error {
+	data := os.Getenv("MESSAGE_ROUTES_JSON")
+	if data == "" {
+		return nil
+	}
+	var routes *MessageRoutes
+	if err := json.Unmarshal([]byte(data), &routes); err != nil {
+		return fmt.Errorf("failed to parse MESSAGE_ROUTES_JSON: %w", err)
+	}
+	if routes == nil {
+		return fmt.Errorf("MESSAGE_ROUTES_JSON must be a JSON object")
+	}
+	cfg.MessageRoutes = *routes
 	return nil
 }
 

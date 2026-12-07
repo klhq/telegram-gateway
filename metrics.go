@@ -22,6 +22,14 @@ var (
 		[]string{"prefix", "status"},
 	)
 
+	metricMessageForward = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "telegram_gateway_message_forward_total",
+			Help: "The total number of inbound messages handled, by route and outcome.",
+		},
+		[]string{"route", "status"},
+	)
+
 	metricCallbackLatency = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "telegram_gateway_callback_forward_duration_seconds",
