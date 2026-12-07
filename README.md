@@ -270,7 +270,27 @@ Every request finishes within 9 seconds. Errors return `{"error": "<reason>"}`.
 | `503` | The caller disconnected while waiting for a rate-limit slot. Nothing was sent. | Yes |
 | `504` | Telegram did not answer in time. The message may have been delivered. | Yes, but it may duplicate |
 
-The gateway does not yet deduplicate retries, so retrying a `502` or `504` can deliver the message twice.
+Retrying a `502` or `504` can deliver the message twice: the gateway cannot tell whether Telegram accepted it.
+
+#### Delivery log
+Every `/send` request, whatever its outcome, writes one JSON log line with `"msg":"send"`:
+
+```json
+{"level":"INFO","msg":"send","client":"notify","status":200,"duration_ms":143,"correlation_id":"send-1a2b3c4d5e6f7a8b","chat_id":123456789,"text_length":87,"parse_mode":"MarkdownV2","message_id":999}
+```
+
+| Field | Present | Meaning |
+|---|---|---|
+| `client` | always | Client name, `legacy`, or `unauthenticated` |
+| `status` | always | HTTP status returned to the caller |
+| `duration_ms` | always | Time spent handling the request |
+| `correlation_id` | once authenticated | Also returned in `X-Correlation-ID` |
+| `chat_id`, `text_length` | once the request is valid | Target chat and text length in characters |
+| `message_thread_id`, `parse_mode` | when set | As sent by the caller |
+| `message_id` | on success | Finds the delivered message in Telegram |
+| `error` | on failure | Telegram's description or the gateway's reason |
+
+Failures reaching Telegram (`502`, `504`) log at `ERROR`, `429` and `503` at `WARN`, everything else at `INFO`. The gateway never logs message text or reply markup: delivered text lives in Telegram, and `message_id` points to it.
 
 ---
 
