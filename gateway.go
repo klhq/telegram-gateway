@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -69,6 +70,9 @@ type Gateway struct {
 	Config *Config
 	Client *http.Client
 	WG     sync.WaitGroup
+
+	// APIEndpoint is the Bot API URL template, as in tgbotapi.APIEndpoint.
+	APIEndpoint string
 
 	// Health / Readiness
 	lastPollSuccess atomic.Int64
@@ -220,47 +224,28 @@ func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Enforce global rate limit
-	ctx := r.Context()
-	gw.initRateLimiters()
-	if err := gw.globalLimiter.Wait(ctx); err != nil {
-		slog.Error("Global rate limiter wait error", "error", err, "correlation_id", correlationID)
-		w.Header().Set("Retry-After", "1")
-		gw.writeError(w, http.StatusTooManyRequests, "Rate limit wait timeout")
-		return
-	}
+	ctx, cancel := context.WithTimeout(r.Context(), sendDeadline)
+	defer cancel()
 
-	// Enforce per-chat rate limit
-	chatLimiter := gw.getChatLimiter(req.ChatID)
-	if err := chatLimiter.Wait(ctx); err != nil {
-		slog.Error("Chat rate limiter wait error", "error", err, "chat_id", req.ChatID, "correlation_id", correlationID)
-		w.Header().Set("Retry-After", "1")
-		gw.writeError(w, http.StatusTooManyRequests, "Rate limit wait timeout")
-		return
-	}
-
-	msg := tgbotapi.NewMessage(req.ChatID, req.Text)
-
-	if req.ParseMode != "" {
-		msg.ParseMode = req.ParseMode
-	}
-
-	if req.ReplyMarkup != nil {
-		msg.ReplyMarkup = req.ReplyMarkup
-	}
-
-	msg.DisableWebPagePreview = req.DisableWebPagePreview
-	msg.DisableNotification = req.DisableNotification
-
-	sentMsg, err := gw.sendMessage(msg, req.MessageThreadID)
-	if err != nil {
-		slog.Error("Error sending message via Telegram", "error", err, "chat_id", req.ChatID, "correlation_id", correlationID)
-		if retryAfter := parseTelegramRetryAfter(err); retryAfter > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
-			gw.writeError(w, http.StatusTooManyRequests, redactBotToken(err.Error()))
+	if wait, err := gw.acquireSendSlot(ctx, req.ChatID); err != nil {
+		if errors.Is(err, errRateLimited) {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(wait)))
+			gw.writeError(w, http.StatusTooManyRequests, "Rate limit exceeded")
 			return
 		}
-		gw.writeError(w, http.StatusInternalServerError, "Failed to send message")
+		slog.Warn("Send request canceled while waiting for a rate-limit slot", "chat_id", req.ChatID, "correlation_id", correlationID)
+		gw.writeError(w, http.StatusServiceUnavailable, "Request canceled before sending")
+		return
+	}
+
+	sentMsg, err := gw.sendMessage(ctx, req)
+	if err != nil {
+		status, message, retryAfter := sendFailure(err)
+		slog.Error("Error sending message via Telegram", "error", err, "status", status, "chat_id", req.ChatID, "correlation_id", correlationID)
+		if retryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		}
+		gw.writeError(w, status, message)
 		return
 	}
 
@@ -273,33 +258,6 @@ func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
 	metricSendRequests.WithLabelValues("200").Inc()
-}
-
-// sendMessage sends msg, into a forum topic when threadID is set. The bot library's
-// MessageConfig has no thread field, so a topic send builds the request itself.
-func (gw *Gateway) sendMessage(msg tgbotapi.MessageConfig, threadID int) (tgbotapi.Message, error) {
-	if threadID == 0 {
-		return gw.Bot.Send(msg)
-	}
-
-	params := tgbotapi.Params{}
-	params.AddNonZero64("chat_id", msg.ChatID)
-	params.AddNonZero("message_thread_id", threadID)
-	params.AddNonEmpty("text", msg.Text)
-	params.AddNonEmpty("parse_mode", msg.ParseMode)
-	params.AddBool("disable_web_page_preview", msg.DisableWebPagePreview)
-	params.AddBool("disable_notification", msg.DisableNotification)
-	if err := params.AddInterface("reply_markup", msg.ReplyMarkup); err != nil {
-		return tgbotapi.Message{}, err
-	}
-
-	resp, err := gw.Bot.MakeRequest("sendMessage", params)
-	if err != nil {
-		return tgbotapi.Message{}, err
-	}
-	var sent tgbotapi.Message
-	err = json.Unmarshal(resp.Result, &sent)
-	return sent, err
 }
 
 // StartUpdateLoop starts the long-polling loop to get updates from Telegram

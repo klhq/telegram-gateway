@@ -108,9 +108,10 @@ func TestSendEndpointSuccess(t *testing.T) {
 		Port:             "8000",
 	}
 	gw := &Gateway{
-		Bot:    bot,
-		Config: cfg,
-		Client: http.DefaultClient,
+		Bot:         bot,
+		APIEndpoint: telegramServer.URL + "/bot%s/%s",
+		Config:      cfg,
+		Client:      http.DefaultClient,
 	}
 
 	// 4. Create request payload for /send
@@ -191,7 +192,7 @@ func TestSendEndpointDefaultsToPlainText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create BotAPI: %v", err)
 	}
-	gw := &Gateway{Bot: bot, Config: &Config{TelegramBotToken: "mock-token", Port: "8000"}, Client: http.DefaultClient}
+	gw := &Gateway{Bot: bot, Config: &Config{TelegramBotToken: "mock-token", Port: "8000"}, Client: http.DefaultClient, APIEndpoint: telegramServer.URL + "/bot%s/%s"}
 
 	req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(`{"chat_id":123456789,"text":"untrusted *text*"}`))
 	rr := httptest.NewRecorder()
@@ -235,7 +236,7 @@ func sendToMockTelegram(t *testing.T, body string) (*httptest.ResponseRecorder, 
 	if err != nil {
 		t.Fatalf("failed to create BotAPI: %v", err)
 	}
-	gw := &Gateway{Bot: bot, Config: &Config{TelegramBotToken: "mock-token", Port: "8000"}, Client: http.DefaultClient}
+	gw := &Gateway{Bot: bot, Config: &Config{TelegramBotToken: "mock-token", Port: "8000"}, Client: http.DefaultClient, APIEndpoint: telegramServer.URL + "/bot%s/%s"}
 
 	rr := httptest.NewRecorder()
 	gw.HandleSend(rr, httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(body)))
@@ -349,9 +350,10 @@ func TestSendEndpointTelegramError(t *testing.T) {
 		Port:             "8000",
 	}
 	gw := &Gateway{
-		Bot:    bot,
-		Config: cfg,
-		Client: http.DefaultClient,
+		Bot:         bot,
+		APIEndpoint: telegramServer.URL + "/bot%s/%s",
+		Config:      cfg,
+		Client:      http.DefaultClient,
 	}
 
 	payload := map[string]interface{}{
@@ -1200,8 +1202,9 @@ func TestSendEndpointRateLimitPropagation(t *testing.T) {
 	}
 
 	gw := &Gateway{
-		Bot:    bot,
-		Config: &Config{},
+		Bot:         bot,
+		APIEndpoint: telegramServer.URL + "/bot%s/%s",
+		Config:      &Config{},
 	}
 
 	reqBody := `{"chat_id":123456789, "text":"test message"}`

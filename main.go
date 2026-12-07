@@ -82,8 +82,9 @@ func main() {
 
 	// Initialize Gateway
 	gw := &Gateway{
-		Bot:    bot,
-		Config: cfg,
+		Bot:         bot,
+		Config:      cfg,
+		APIEndpoint: tgbotapi.APIEndpoint,
 		Client: &http.Client{
 			Transport: DefaultHTTPTransport(),
 			Timeout:   10 * time.Second, // fallback timeout for http client

@@ -7,12 +7,26 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // RateLimits holds configurations for rate limiters
 type RateLimits struct {
 	GlobalPerSecond float64 `json:"global_per_second"`
 	ChatPerSecond   float64 `json:"chat_per_second"`
+	// MaxWaitSeconds caps how long /send waits for a rate-limit slot. Nil means the default.
+	MaxWaitSeconds *float64 `json:"max_wait_seconds,omitempty"`
+}
+
+const defaultMaxWaitSeconds = 5.0
+
+// maxWait returns how long /send may wait for a rate-limit slot.
+func (rl RateLimits) maxWait() time.Duration {
+	seconds := defaultMaxWaitSeconds
+	if rl.MaxWaitSeconds != nil {
+		seconds = *rl.MaxWaitSeconds
+	}
+	return time.Duration(seconds * float64(time.Second))
 }
 
 // Config holds all gateway configuration loaded from a JSON file
@@ -76,6 +90,9 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if err := cfg.MessageRoutes.validate(); err != nil {
 		return nil, err
+	}
+	if mw := cfg.RateLimits.MaxWaitSeconds; mw != nil && (*mw < 0 || *mw >= sendDeadline.Seconds()) {
+		return nil, fmt.Errorf("rate_limits.max_wait_seconds must be at least 0 and below %g", sendDeadline.Seconds())
 	}
 
 	// Validate required fields
@@ -152,6 +169,14 @@ func applyEnvironmentOverrides(cfg *Config) {
 	if globalLimit := os.Getenv("GLOBAL_RATE_LIMIT"); globalLimit != "" {
 		if parsed, err := strconv.ParseFloat(globalLimit, 64); err == nil {
 			cfg.RateLimits.GlobalPerSecond = parsed
+		}
+	}
+	if maxWait := os.Getenv("RATE_LIMIT_MAX_WAIT_SECONDS"); maxWait != "" {
+		if parsed, err := strconv.ParseFloat(maxWait, 64); err == nil {
+			cfg.RateLimits.MaxWaitSeconds = &parsed
+		} else {
+			invalid := -1.0
+			cfg.RateLimits.MaxWaitSeconds = &invalid
 		}
 	}
 	if chatLimit := os.Getenv("CHAT_RATE_LIMIT"); chatLimit != "" {

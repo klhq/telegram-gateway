@@ -62,6 +62,7 @@ Container deployments keep routes and rate limits in `config.json`. The standard
 | `message_routes.default` | String | Receiver URL for inbound messages that match no command. When unset, those messages are dropped. | N/A |
 | `rate_limits.global_per_second` | Float | Maximum messages allowed bot-wide per second. | `30.0` |
 | `rate_limits.chat_per_second` | Float | Maximum messages allowed per individual chat per second. | `1.0` |
+| `rate_limits.max_wait_seconds` | Float | Longest time `/send` waits for a rate-limit slot before returning `429`. Must be at least `0` and below `9`; `0` fails at once when no slot is free. | `5` |
 
 Example `config.json`:
 ```json
@@ -97,6 +98,7 @@ Example `config.json`:
 | `LOG_LEVEL` | Overrides `log_level`. |
 | `GLOBAL_RATE_LIMIT` | Overrides `rate_limits.global_per_second`. |
 | `CHAT_RATE_LIMIT` | Overrides `rate_limits.chat_per_second`. |
+| `RATE_LIMIT_MAX_WAIT_SECONDS` | Overrides `rate_limits.max_wait_seconds`. |
 
 The loader applies sources in this order:
 
@@ -236,6 +238,22 @@ curl -X POST http://localhost:8000/send \
   "chat_id": 123456789
 }
 ```
+
+#### Status Codes
+Every request finishes within 9 seconds. Errors return `{"error": "<reason>"}`.
+
+| Status | Meaning | Retry? |
+|---|---|---|
+| `200` | Telegram accepted the message. | No |
+| `400` | The request is invalid, or Telegram rejected the message, for example a formatting error. `error` holds Telegram's reason. | No, fix the request |
+| `401` | Missing or wrong API key. | No |
+| `403` | Telegram refused delivery, for example because the user blocked the bot. | No |
+| `429` | No rate-limit slot within `rate_limits.max_wait_seconds`, or Telegram returned 429. Nothing was sent. | After `Retry-After` seconds |
+| `502` | Telegram could not be reached, or failed in a way the caller cannot fix. | Yes |
+| `503` | The caller disconnected while waiting for a rate-limit slot. Nothing was sent. | Yes |
+| `504` | Telegram did not answer in time. The message may have been delivered. | Yes, but it may duplicate |
+
+The gateway does not yet deduplicate retries, so retrying a `502` or `504` can deliver the message twice.
 
 ---
 
