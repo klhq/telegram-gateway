@@ -44,6 +44,15 @@ func TestPublicConfigSchema(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:   "rate limit max wait",
+			config: `{"rate_limits":{"max_wait_seconds":0}}`,
+		},
+		{
+			name:    "rate limit max wait at the request deadline",
+			config:  `{"rate_limits":{"max_wait_seconds":9}}`,
+			wantErr: true,
+		},
+		{
 			name:    "unknown property",
 			config:  `{"telegram_bot_token":"token","unknown":true}`,
 			wantErr: true,

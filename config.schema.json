@@ -95,6 +95,13 @@
           "type": "number",
           "exclusiveMinimum": 0,
           "default": 1.0
+        },
+        "max_wait_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "exclusiveMaximum": 9,
+          "default": 5,
+          "description": "Longest time /send waits for a rate-limit slot before returning 429."
         }
       }
     }

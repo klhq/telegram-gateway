@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func clearConfigEnvironment(t *testing.T) {
@@ -28,6 +29,7 @@ func clearConfigEnvironment(t *testing.T) {
 		"ROUTES_JSON",
 		"ROUTES_FILE",
 		"MESSAGE_ROUTES_JSON",
+		"RATE_LIMIT_MAX_WAIT_SECONDS",
 		"MODE",
 		"WEBHOOK_URL",
 		"WEBHOOK_PATH",
@@ -494,5 +496,35 @@ func TestLoadConfigRejectsInvalidMessageRoutes(t *testing.T) {
 				t.Fatal("expected LoadConfig to fail")
 			}
 		})
+	}
+}
+
+func TestLoadConfigMaxWaitSeconds(t *testing.T) {
+	clearConfigEnvironment(t)
+	t.Setenv("TELEGRAM_BOT_TOKEN", "token")
+	missing := filepath.Join(t.TempDir(), "missing.json")
+
+	cfg, err := LoadConfig(missing)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if got := cfg.RateLimits.maxWait(); got != 5*time.Second {
+		t.Errorf("default max wait = %v, want 5s", got)
+	}
+
+	t.Setenv("RATE_LIMIT_MAX_WAIT_SECONDS", "0")
+	cfg, err = LoadConfig(missing)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if got := cfg.RateLimits.maxWait(); got != 0 {
+		t.Errorf("max wait = %v, want 0", got)
+	}
+
+	for _, bad := range []string{"-1", "9", "12.5"} {
+		t.Setenv("RATE_LIMIT_MAX_WAIT_SECONDS", bad)
+		if _, err := LoadConfig(missing); err == nil {
+			t.Errorf("expected RATE_LIMIT_MAX_WAIT_SECONDS=%s to fail", bad)
+		}
 	}
 }
