@@ -1394,3 +1394,47 @@ func TestHandleWebhook(t *testing.T) {
 		}
 	})
 }
+
+func TestMatchRoutePrefersLongestPrefix(t *testing.T) {
+	routes := map[string]string{
+		"a":      "http://short",
+		"a:b":    "http://long",
+		"a:b:c:": "http://longest",
+		"other":  "http://other",
+	}
+	tests := []struct {
+		data       string
+		wantPrefix string
+		wantURL    string
+		wantOK     bool
+	}{
+		{"a:x", "a", "http://short", true},
+		{"a:b:x", "a:b", "http://long", true},
+		{"a:b:c:x", "a:b:c:", "http://longest", true},
+		{"a:bc", "a", "http://short", true},
+		{"other:1", "other", "http://other", true},
+		{"ab:1", "", "", false},
+		{"", "", "", false},
+	}
+	for _, tt := range tests {
+		// Repeat to catch nondeterministic map iteration.
+		for i := 0; i < 50; i++ {
+			prefix, url, ok := matchRoute(routes, tt.data)
+			if prefix != tt.wantPrefix || url != tt.wantURL || ok != tt.wantOK {
+				t.Fatalf("matchRoute(%q) = (%q, %q, %v), want (%q, %q, %v)",
+					tt.data, prefix, url, ok, tt.wantPrefix, tt.wantURL, tt.wantOK)
+			}
+		}
+	}
+}
+
+func TestMatchRouteTieBreakIsDeterministic(t *testing.T) {
+	// "a" and "a:" normalize to the same match prefix; the result must not vary.
+	routes := map[string]string{"a": "http://one", "a:": "http://two"}
+	first, _, _ := matchRoute(routes, "a:x")
+	for i := 0; i < 100; i++ {
+		if got, _, _ := matchRoute(routes, "a:x"); got != first {
+			t.Fatalf("tie-break changed: got %q, first %q", got, first)
+		}
+	}
+}

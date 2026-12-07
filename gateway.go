@@ -412,21 +412,8 @@ func (gw *Gateway) HandleUpdate(update tgbotapi.Update) {
 
 	data := cb.Data
 
-	var targetURL string
-	var matchedPrefix string
-	for prefix, url := range gw.Config.Routes {
-		matchPrefix := prefix
-		if !strings.HasSuffix(matchPrefix, ":") {
-			matchPrefix = matchPrefix + ":"
-		}
-		if strings.HasPrefix(data, matchPrefix) {
-			targetURL = url
-			matchedPrefix = prefix
-			break
-		}
-	}
-
-	if targetURL == "" {
+	matchedPrefix, targetURL, ok := matchRoute(gw.Config.Routes, data)
+	if !ok {
 		slog.Warn("Received callback query with unknown prefix", "data", data, "callback_id", cb.ID, "correlation_id", correlationID)
 		gw.answerCallback(cb.ID, "Unknown callback query prefix", true)
 		metricCallbackForward.WithLabelValues("unknown", "unknown_prefix").Inc()
@@ -451,6 +438,27 @@ func (gw *Gateway) HandleUpdate(update tgbotapi.Update) {
 		slog.Error("Error forwarding callback to receiver", "prefix", matchedPrefix, "target_url", targetURL, "correlation_id", correlationID, "error", err)
 		gw.answerCallback(cb.ID, "Receiver backend unreachable", true)
 	}
+}
+
+// matchRoute returns the route whose prefix matches data. A prefix matches when
+// data starts with it followed by ":". The longest match wins, so "a:b" takes
+// precedence over "a". Prefixes that normalize to the same match ("a" and "a:")
+// are resolved by key order, which keeps the result independent of map iteration.
+func matchRoute(routes map[string]string, data string) (prefix, url string, ok bool) {
+	bestLen := -1
+	for p, u := range routes {
+		matchPrefix := p
+		if !strings.HasSuffix(matchPrefix, ":") {
+			matchPrefix += ":"
+		}
+		if !strings.HasPrefix(data, matchPrefix) {
+			continue
+		}
+		if n := len(matchPrefix); n > bestLen || (n == bestLen && p < prefix) {
+			prefix, url, bestLen = p, u, n
+		}
+	}
+	return prefix, url, bestLen >= 0
 }
 
 // forwardCallbackToReceiver POSTs payload to receiver with transient retries and answers the Telegram callback query accordingly

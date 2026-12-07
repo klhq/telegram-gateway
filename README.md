@@ -236,7 +236,7 @@ curl -X POST http://localhost:8000/send \
 ---
 
 ### 2. Inbound Callback Forwarding (Gateway -> Downstream)
-When a user interacts with inline keyboard buttons, the gateway routes the callback query to the appropriate service based on prefix mapping.
+When a user interacts with inline keyboard buttons, the gateway routes the callback query to the appropriate service based on prefix mapping. A route matches when the callback data starts with its prefix followed by `:`. When several routes match, the longest prefix wins, so `a:b` takes precedence over `a`.
 
 #### Header Signature Validation
 If `webhook_secret` is set, the gateway signs the payload using HMAC-SHA256 and attaches the signature hex-string under:
