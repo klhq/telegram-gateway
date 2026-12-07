@@ -68,7 +68,10 @@ Container deployments keep routes and rate limits in `config.json`. The standard
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `telegram_bot_token` | String | Legacy inline bot token. One token source is required after configuration sources are applied. | N/A |
-| `telegram_chat_id` | Integer | Optional default target chat ID. | `0` |
+| `telegram_chat_id` | Integer | Optional default target chat ID. Updates from it are accepted. | `0` |
+| `telegram_thread_id` | Integer | Default forum topic in `telegram_chat_id`. Requires `telegram_chat_id`. See [Destinations](#destinations). | `0` |
+| `destinations` | Array | Chat and topic pairs `/send` may post to, each `{"chat_id": ..., "message_thread_id": ...}`. Unset, any chat is allowed. See [Destinations](#destinations). | `[]` |
+| `allowed_user_ids` | Array | Telegram user IDs allowed to press buttons and send routed messages. Unset, any user in an accepted chat is. | `[]` |
 | `port` | String | Port for the gateway server to listen on. | `8000` |
 | `gateway_api_key` | String | Legacy inline bearer token for `POST /send`. Callers using it are the client `legacy`. Secure mode requires this key or at least one entry in `clients`. | N/A |
 | `clients` | Map | Named callers of `/send`, each with its own key from `api_key_env` or `api_key_file`. See [Client keys](#client-keys). | `{}` |
@@ -115,6 +118,9 @@ Example `config.json`:
 | `ROUTES_FILE` | Path to a JSON file containing the complete callback route map. |
 | `MESSAGE_ROUTES_JSON` | JSON object that replaces `message_routes`. |
 | `TELEGRAM_CHAT_ID` | Overrides `telegram_chat_id`. |
+| `TELEGRAM_THREAD_ID` | Overrides `telegram_thread_id`. |
+| `DESTINATIONS_JSON` | JSON array that replaces `destinations`. |
+| `ALLOWED_USER_IDS` | Comma-separated user IDs that replace `allowed_user_ids`. |
 | `PORT` | Overrides `port`. |
 | `LOG_LEVEL` | Overrides `log_level`. |
 | `GLOBAL_RATE_LIMIT` | Overrides `rate_limits.global_per_second`. |
@@ -133,6 +139,7 @@ The loader applies sources in this order:
 3. Read `*_FILE` secrets, which take precedence over direct secret variables.
 4. Apply `ROUTES_JSON` or `ROUTES_FILE`, replacing the route map from `config.json`.
 5. Apply `MESSAGE_ROUTES_JSON`, replacing `message_routes` from `config.json`.
+6. Apply `TELEGRAM_THREAD_ID`, `DESTINATIONS_JSON` and `ALLOWED_USER_IDS`, each replacing its `config.json` value.
 
 Set either `ROUTES_JSON` or `ROUTES_FILE`. Startup fails if you set both. The legacy `COMB_ARB_URL` and `BOOK_ARB_URL` variables remain supported; a generic route source replaces them.
 
@@ -250,8 +257,8 @@ Client names are 1 to 32 characters of `a-z`, `0-9`, `_` and `-`, starting with 
 Requests that use `gateway_api_key` keep working and count as the client `legacy`. To migrate a service, add its entry, give it the new key, and restart the gateway. When no service uses `gateway_api_key` any more, remove it.
 
 #### Request Schema
-* `chat_id` (Integer): Target chat. Defaults to `telegram_chat_id` if omitted.
-* `message_thread_id` (Integer, optional): Forum topic to post into, for a supergroup with topics enabled. When omitted, the message goes to the chat itself.
+* `chat_id` (Integer): Target chat. When omitted, the message goes to `telegram_chat_id` and `telegram_thread_id`.
+* `message_thread_id` (Integer, optional): Forum topic to post into, for a supergroup with topics enabled. When omitted, the message goes to the chat itself, or to `telegram_thread_id` when `chat_id` is omitted too.
 * `text` (String): **Required.** Message content.
 * `parse_mode` (String, optional): Formatting style: `Markdown`, `HTML`, or `MarkdownV2`. When omitted, the gateway sends plain text.
 
@@ -259,6 +266,27 @@ When using a parse mode, callers must escape any interpolated untrusted values a
 * `disable_web_page_preview` (Boolean): Suppresses link webpage previews if `true`.
 * `disable_notification` (Boolean): Delivers the message silently (no sound/vibe) if `true`.
 * `reply_markup` (Object): InlineKeyboardMarkup definition.
+
+#### Destinations
+A gateway serves one bot, and one bot has one job, so it should post only to that job's chats and topics. List them in `destinations`:
+
+```json
+{
+  "telegram_chat_id": -1001234567890,
+  "telegram_thread_id": 127,
+  "destinations": [
+    { "chat_id": -1001234567890, "message_thread_id": 132 },
+    { "chat_id": 123456789 }
+  ],
+  "allowed_user_ids": [123456789]
+}
+```
+
+A request with no `chat_id` goes to the default topic, here 127. The default destination is always allowed. A pair without `message_thread_id` allows only messages without a topic in that chat. Any other chat or topic returns `403` and nothing is sent. Startup fails on a negative topic, a missing `chat_id`, a duplicate pair, or `telegram_thread_id` without `telegram_chat_id`.
+
+The gateway also accepts callbacks and messages from every chat in `destinations`, besides `telegram_chat_id`. Any member of a group can press a button, so set `allowed_user_ids` when the bot posts buttons in a group.
+
+Telegram lets a bot send about 20 messages per minute to one group, against about one per second to a private chat. For a bot that posts to a group, set `rate_limits.chat_per_second` to about `0.33`, so the gateway answers `429` before Telegram does.
 
 #### Request Example
 ```bash
@@ -289,7 +317,7 @@ Every request finishes within 9 seconds. Errors return `{"error": "<reason>"}`.
 | `200` | Telegram accepted the message. | No |
 | `400` | The request is invalid, or Telegram rejected the message, for example a formatting error. `error` holds Telegram's reason. | No, fix the request |
 | `401` | Missing or wrong API key. | No |
-| `403` | Telegram refused delivery, for example because the user blocked the bot. | No |
+| `403` | The destination is not in `destinations`, or Telegram refused delivery, for example because the user blocked the bot. | No |
 | `429` | No rate-limit slot within `rate_limits.max_wait_seconds`, or Telegram returned 429. Nothing was sent. | After `Retry-After` seconds |
 | `502` | Telegram could not be reached, or failed in a way the caller cannot fix. | Yes |
 | `503` | The caller disconnected while waiting for a rate-limit slot. Nothing was sent. | Yes |
@@ -316,6 +344,23 @@ Every `/send` request, whatever its outcome, writes one JSON log line with `"msg
 | `error` | on failure | Telegram's description or the gateway's reason |
 
 Failures reaching Telegram (`502`, `504`) log at `ERROR`, `429` and `503` at `WARN`, everything else at `INFO`. The gateway never logs message text or reply markup: delivered text lives in Telegram, and `message_id` points to it.
+
+### Edit Message (`POST /edit`)
+Changes the text of a message the bot sent, for example to mark an approval request as handled. It takes the same keys as `/send` and shares its rate limits, status codes and error bodies.
+
+* `chat_id` (Integer): **Required.** Chat of the message. With `destinations` set, the chat must be the default chat or appear in `destinations`.
+* `message_id` (Integer): **Required.** The message to edit, as `/send` returned it.
+* `text` (String): **Required.** New message text.
+* `parse_mode`, `disable_web_page_preview`, `reply_markup`: As for `/send`. Omitting `reply_markup` removes the message's buttons.
+
+```bash
+curl -X POST http://localhost:8000/edit \
+  -H "Authorization: Bearer some-secure-key" \
+  -H "Content-Type: application/json" \
+  -d '{"chat_id": 123456789, "message_id": 999, "text": "Approved"}'
+```
+
+A success returns `{"ok": true, "message_id": 999}`. When the message already shows the requested text and buttons, Telegram refuses the edit as "message is not modified"; the gateway returns `200`, since the message is as the caller asked. Each request writes one delivery log line with `"msg":"edit"` and the fields of a `send` line, except `message_thread_id`.
 
 ---
 
@@ -349,7 +394,7 @@ When a user sends the bot a message, the gateway picks a receiver from `message_
 2. Otherwise the message goes to `message_routes.default`, if set.
 3. Otherwise the gateway drops it.
 
-When `telegram_chat_id` is set, messages from other chats are dropped.
+When `telegram_chat_id` or `destinations` is set, messages from other chats are dropped, and so are callbacks. When `allowed_user_ids` is set, messages and callbacks from other users are dropped; a rejected callback is answered with a notice.
 
 The gateway POSTs the Telegram update object exactly as Telegram sent it, so the receiver sees every field, including ones this gateway does not model. Requests carry `X-Gateway-Signature` when `webhook_secret` is set, plus `X-Correlation-ID`. Transport errors and 5xx responses are retried up to 3 times within 5 seconds. The gateway ignores the response body, so reply through `/send`.
 
@@ -376,7 +421,7 @@ Exposes telemetry indicators for scrapers (e.g. Prometheus):
 * `telegram_gateway_callback_forward_total`: Forwarded callback metrics.
 * `telegram_gateway_callback_forward_duration_seconds`: Hook latency histogram.
 * `telegram_gateway_message_forward_total`: Inbound message outcomes, labeled by `route` (`command:<name>`, `default` or `none`) and `status`.
-* `telegram_gateway_send_requests_total`: `/send` requests, labeled by `status` and `client` (a client name, `legacy`, or `unauthenticated` for a rejected key).
+* `telegram_gateway_send_requests_total`: `/send` and `/edit` requests, labeled by `status`, `client` (a client name, `legacy`, or `unauthenticated` for a rejected key) and `endpoint` (`send` or `edit`).
 
 ---
 

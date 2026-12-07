@@ -85,9 +85,9 @@ func TestSendRecordsClientInMetricsAndLogs(t *testing.T) {
 		return rr.Code
 	}
 
-	clientBefore := testutil.ToFloat64(metricSendRequests.WithLabelValues("400", "metrics-client"))
-	legacyBefore := testutil.ToFloat64(metricSendRequests.WithLabelValues("400", "legacy"))
-	unauthBefore := testutil.ToFloat64(metricSendRequests.WithLabelValues("401", "unauthenticated"))
+	clientBefore := testutil.ToFloat64(metricSendRequests.WithLabelValues("400", "metrics-client", "send"))
+	legacyBefore := testutil.ToFloat64(metricSendRequests.WithLabelValues("400", "legacy", "send"))
+	unauthBefore := testutil.ToFloat64(metricSendRequests.WithLabelValues("401", "unauthenticated", "send"))
 
 	if code := send("client-key"); code != http.StatusBadRequest {
 		t.Fatalf("client send: status %d", code)
@@ -99,13 +99,13 @@ func TestSendRecordsClientInMetricsAndLogs(t *testing.T) {
 		t.Fatalf("wrong key: status %d", code)
 	}
 
-	if got := testutil.ToFloat64(metricSendRequests.WithLabelValues("400", "metrics-client")) - clientBefore; got != 1 {
+	if got := testutil.ToFloat64(metricSendRequests.WithLabelValues("400", "metrics-client", "send")) - clientBefore; got != 1 {
 		t.Errorf("client 400 count delta = %v, want 1", got)
 	}
-	if got := testutil.ToFloat64(metricSendRequests.WithLabelValues("400", "legacy")) - legacyBefore; got != 1 {
+	if got := testutil.ToFloat64(metricSendRequests.WithLabelValues("400", "legacy", "send")) - legacyBefore; got != 1 {
 		t.Errorf("legacy 400 count delta = %v, want 1", got)
 	}
-	if got := testutil.ToFloat64(metricSendRequests.WithLabelValues("401", "unauthenticated")) - unauthBefore; got != 1 {
+	if got := testutil.ToFloat64(metricSendRequests.WithLabelValues("401", "unauthenticated", "send")) - unauthBefore; got != 1 {
 		t.Errorf("unauthenticated 401 count delta = %v, want 1", got)
 	}
 	if !strings.Contains(logs.String(), `"client":"metrics-client"`) {

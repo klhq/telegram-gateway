@@ -14,7 +14,35 @@
     },
     "telegram_chat_id": {
       "type": "integer",
-      "description": "Optional default and authorized Telegram chat identifier."
+      "description": "Optional default Telegram chat. /send uses it when a request names no chat, and updates from it are accepted."
+    },
+    "telegram_thread_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Default forum topic in telegram_chat_id, used when a /send request names no chat. Requires telegram_chat_id."
+    },
+    "destinations": {
+      "type": "array",
+      "uniqueItems": true,
+      "description": "Chat and topic pairs /send may post to. Unset, any chat is allowed. The default destination is always allowed. Updates from these chats are accepted.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["chat_id"],
+        "properties": {
+          "chat_id": { "type": "integer", "not": { "const": 0 } },
+          "message_thread_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Forum topic. Omitted, the pair allows only messages without a topic."
+          }
+        }
+      }
+    },
+    "allowed_user_ids": {
+      "type": "array",
+      "description": "Telegram user IDs allowed to press buttons and send routed messages. Unset, any user in an accepted chat is.",
+      "items": { "type": "integer", "minimum": 1 }
     },
     "port": {
       "type": "string",

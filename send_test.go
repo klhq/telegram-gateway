@@ -20,7 +20,7 @@ func newSendGateway(t *testing.T, cfg *Config, sendMessage http.HandlerFunc) (*G
 	t.Helper()
 	calls := &atomic.Int32{}
 	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") || strings.HasSuffix(r.URL.Path, "/editMessageText") {
 			calls.Add(1)
 			sendMessage(w, r)
 			return

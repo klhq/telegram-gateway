@@ -42,8 +42,8 @@ var (
 	metricSendRequests = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "telegram_gateway_send_requests_total",
-			Help: "The total number of send requests received by the gateway, by status and client.",
+			Help: "The total number of send and edit requests received by the gateway, by status, client and endpoint.",
 		},
-		[]string{"status", "client"},
+		[]string{"status", "client", "endpoint"},
 	)
 )
