@@ -4,16 +4,32 @@
 
 # Telegram Gateway
 
-A lightweight, high-performance, and generalized Telegram Gateway in Go. It acts as a single inbound and outbound messaging hub for multiple independent downstream service daemons sharing a single Telegram Bot token.
+[![CI](https://github.com/klhq/telegram-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/klhq/telegram-gateway/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/klhq/telegram-gateway)](https://github.com/klhq/telegram-gateway/releases)
+[![Go version](https://img.shields.io/github/go-mod/go-version/klhq/telegram-gateway)](go.mod)
+[![Docker Pulls](https://img.shields.io/docker/pulls/klhq/telegram-gateway)](https://hub.docker.com/r/klhq/telegram-gateway)
+[![License](https://img.shields.io/github/license/klhq/telegram-gateway)](LICENSE)
 
-## Why this is needed
+A small Go service that lets several services share one Telegram bot. Services send through `POST /send` and never hold the bot token. The gateway is the bot's only update receiver and routes button callbacks and commands back to the service that owns them.
 
-Multiple processes cannot run `getUpdates` concurrently using the same bot token without conflicting. The Telegram Gateway solves this by:
-1. Long-polling `getUpdates` from Telegram as the sole receiver.
-2. Routing callback queries dynamically to the appropriate local backend services based on custom payload prefixes, and routing messages users send to the bot by command.
-3. Enforcing client-side rate limits (global and per-chat) to avoid hitting Telegram's limits.
-4. Securing callback forwards using HMAC-SHA256 signatures.
-5. Providing a unified `/send` endpoint for all strategies to dispatch alerts.
+## Why this exists
+
+Many processes can call `sendMessage` with the same token, so sharing a bot does not by itself need a gateway. Three things do:
+
+1. **The token stays in one place.** Services hold a gateway key instead, so a leak exposes less and rotating the bot token is a single change.
+2. **Telegram's rate limits apply per bot.** Services sending on their own cannot see each other and collide on 429s. The gateway enforces one global and per-chat budget for all of them.
+3. **Only one process can receive updates.** `getUpdates` allows a single consumer, so someone has to receive callbacks and commands and dispatch them.
+
+## Design scope
+
+The gateway is a transparent send path for one bot. Run one instance per bot, typically one per domain (for example infra alerts and trading alerts), so a fault in one domain cannot silence another.
+
+It deliberately does not:
+
+- Store message text. The [delivery log](#delivery-log) records metadata and the Telegram `message_id`; delivered text lives in Telegram.
+- Merge or deduplicate alerts by content. Deciding that two alerts mean the same thing belongs to the sender.
+- Wrap Telegram features such as streaming drafts or topic management.
+- Coordinate several instances. Each bot has its own limits, so there is nothing to share.
 
 ---
 
@@ -64,6 +80,10 @@ Container deployments keep routes and rate limits in `config.json`. The standard
 | `rate_limits.global_per_second` | Float | Maximum messages allowed bot-wide per second. | `30.0` |
 | `rate_limits.chat_per_second` | Float | Maximum messages allowed per individual chat per second. | `1.0` |
 | `rate_limits.max_wait_seconds` | Float | Longest time `/send` waits for a rate-limit slot before returning `429`. Must be at least `0` and below `9`; `0` fails at once when no slot is free. | `5` |
+| `mode` | String | How updates arrive: `polling` (long-poll `getUpdates`) or `webhook` (Telegram POSTs to the gateway). | `polling` |
+| `webhook_url` | String | Public base URL Telegram calls in webhook mode. Required when `mode` is `webhook`. | N/A |
+| `webhook_path` | String | Path the gateway serves for Telegram's webhook calls. | `/webhook` |
+| `telegram_webhook_secret` | String | Legacy inline secret Telegram sends in `X-Telegram-Bot-Api-Secret-Token`. Prefer `TELEGRAM_WEBHOOK_SECRET_FILE`. | N/A |
 
 Example `config.json`:
 ```json
@@ -100,6 +120,11 @@ Example `config.json`:
 | `GLOBAL_RATE_LIMIT` | Overrides `rate_limits.global_per_second`. |
 | `CHAT_RATE_LIMIT` | Overrides `rate_limits.chat_per_second`. |
 | `RATE_LIMIT_MAX_WAIT_SECONDS` | Overrides `rate_limits.max_wait_seconds`. |
+| `MODE` | Overrides `mode`. |
+| `WEBHOOK_URL` | Overrides `webhook_url`. |
+| `WEBHOOK_PATH` | Overrides `webhook_path`. |
+| `TELEGRAM_WEBHOOK_SECRET` | Secret Telegram must send with webhook calls. |
+| `TELEGRAM_WEBHOOK_SECRET_FILE` | File containing the webhook secret. Overrides `TELEGRAM_WEBHOOK_SECRET` and `telegram_webhook_secret`. |
 
 The loader applies sources in this order:
 
@@ -356,7 +381,16 @@ Exposes telemetry indicators for scrapers (e.g. Prometheus):
 ---
 
 ### 5. Health Check (`GET /health`)
-Returns `200 OK`:
+Liveness. Returns `200 OK` while the process serves HTTP:
 ```json
 {"status":"ok"}
 ```
+
+### 6. Readiness (`GET /ready`)
+Returns `200 OK` when the gateway received updates from Telegram in the last 2 minutes (a successful poll, or a webhook call), and `503` otherwise:
+```json
+{"status":"ok","seconds_since_poll":12}
+```
+
+### 7. Telegram Webhook (`POST /webhook`)
+Served only when `mode` is `webhook`, at `webhook_path`. At startup the gateway registers `webhook_url` + `webhook_path` with Telegram, along with `telegram_webhook_secret` when set. Requests without the matching `X-Telegram-Bot-Api-Secret-Token` get `401`.
