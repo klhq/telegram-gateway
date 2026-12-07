@@ -816,7 +816,7 @@ func TestRequireAuth_NoKeyConfigured_PassesThrough(t *testing.T) {
 	// When GatewayAPIKey is empty the middleware must let requests through.
 	gw := &Gateway{Config: &Config{}}
 	called := false
-	handler := gw.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+	handler := gw.requireAuth("send", func(w http.ResponseWriter, r *http.Request) {
 		called = true
 		w.WriteHeader(http.StatusOK)
 	})
@@ -836,7 +836,7 @@ func TestRequireAuth_NoKeyConfigured_PassesThrough(t *testing.T) {
 func TestRequireAuth_CorrectToken_PassesThrough(t *testing.T) {
 	gw := &Gateway{Config: &Config{GatewayAPIKey: "secret123"}}
 	called := false
-	handler := gw.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+	handler := gw.requireAuth("send", func(w http.ResponseWriter, r *http.Request) {
 		called = true
 		w.WriteHeader(http.StatusOK)
 	})
@@ -856,7 +856,7 @@ func TestRequireAuth_CorrectToken_PassesThrough(t *testing.T) {
 
 func TestRequireAuth_WrongToken_Returns401(t *testing.T) {
 	gw := &Gateway{Config: &Config{GatewayAPIKey: "secret123"}}
-	handler := gw.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+	handler := gw.requireAuth("send", func(w http.ResponseWriter, r *http.Request) {
 		t.Error("inner handler should not be called on auth failure")
 	})
 

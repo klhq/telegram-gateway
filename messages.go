@@ -77,13 +77,8 @@ func (gw *Gateway) fetchUpdates(offset int) ([]rawUpdate, error) {
 // Messages are forwarded verbatim; everything else goes through HandleUpdate.
 func (gw *Gateway) HandleRawUpdate(raw []byte) {
 	var envelope struct {
-		UpdateID int `json:"update_id"`
-		Message  *struct {
-			Text string `json:"text"`
-			Chat struct {
-				ID int64 `json:"id"`
-			} `json:"chat"`
-		} `json:"message"`
+		UpdateID int             `json:"update_id"`
+		Message  *inboundMessage `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		slog.Error("Failed to decode update", "error", err)
@@ -91,7 +86,7 @@ func (gw *Gateway) HandleRawUpdate(raw []byte) {
 	}
 	if envelope.Message != nil {
 		metricIncomingUpdates.WithLabelValues("message").Inc()
-		gw.handleMessage(raw, envelope.Message.Chat.ID, envelope.Message.Text)
+		gw.handleMessage(raw, *envelope.Message)
 		return
 	}
 
@@ -108,13 +103,32 @@ func (gw *Gateway) HandleRawUpdate(raw []byte) {
 	gw.HandleUpdate(update)
 }
 
-func (gw *Gateway) handleMessage(raw []byte, chatID int64, text string) {
-	correlationID := generateCorrelationID("msg")
+// inboundMessage is the part of a Telegram message the gateway routes on.
+type inboundMessage struct {
+	Text            string `json:"text"`
+	MessageThreadID int    `json:"message_thread_id"`
+	Chat            struct {
+		ID int64 `json:"id"`
+	} `json:"chat"`
+	From *struct {
+		ID int64 `json:"id"`
+	} `json:"from"`
+}
 
-	if gw.Config.TelegramChatID != 0 && chatID != gw.Config.TelegramChatID {
-		slog.Warn("Dropped message from a chat other than telegram_chat_id",
-			"expected", gw.Config.TelegramChatID, "received", chatID, "correlation_id", correlationID)
+func (gw *Gateway) handleMessage(raw []byte, msg inboundMessage) {
+	correlationID := generateCorrelationID("msg")
+	chatID, text := msg.Chat.ID, msg.Text
+
+	if !gw.Config.acceptsUpdateChat(chatID) {
+		slog.Warn("Dropped message from a chat this gateway does not serve",
+			"chat_id", chatID, "message_thread_id", msg.MessageThreadID, "correlation_id", correlationID)
 		metricMessageForward.WithLabelValues("none", "unauthorized_chat").Inc()
+		return
+	}
+	if len(gw.Config.AllowedUserIDs) > 0 && (msg.From == nil || !gw.Config.allowsUser(msg.From.ID)) {
+		slog.Warn("Dropped message from a user not in allowed_user_ids",
+			"chat_id", chatID, "message_thread_id", msg.MessageThreadID, "correlation_id", correlationID)
+		metricMessageForward.WithLabelValues("none", "unauthorized_user").Inc()
 		return
 	}
 

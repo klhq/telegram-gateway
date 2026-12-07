@@ -15,6 +15,13 @@ import (
 // decodes the "send" lines written so far.
 func captureSendLogs(t *testing.T) func() []map[string]any {
 	t.Helper()
+	return captureLogs(t, "send")
+}
+
+// captureLogs routes slog to a buffer and returns a function that decodes
+// the lines with the given msg written so far.
+func captureLogs(t *testing.T, msg string) func() []map[string]any {
+	t.Helper()
 	var buf bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(newLogHandler(&buf, slog.LevelDebug)))
@@ -23,7 +30,7 @@ func captureSendLogs(t *testing.T) func() []map[string]any {
 		var lines []map[string]any
 		for _, raw := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
 			var line map[string]any
-			if json.Unmarshal([]byte(raw), &line) == nil && line["msg"] == "send" {
+			if json.Unmarshal([]byte(raw), &line) == nil && line["msg"] == msg {
 				lines = append(lines, line)
 			}
 		}

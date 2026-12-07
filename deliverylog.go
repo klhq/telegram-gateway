@@ -8,9 +8,10 @@ import (
 	"unicode/utf8"
 )
 
-// sendRecord collects what one /send request did, for its single log line.
+// sendRecord collects what one /send or /edit request did, for its single log line.
 // It never holds message text.
 type sendRecord struct {
+	endpoint      string // "send" or "edit"; the log line's msg
 	correlationID string
 	chatID        int64
 	threadID      int
@@ -72,5 +73,9 @@ func logSend(ctx context.Context, rec *sendRecord, client string, status int, st
 	if rec.err != "" {
 		attrs = append(attrs, slog.String("error", redactBotToken(rec.err)))
 	}
-	slog.LogAttrs(ctx, level, "send", attrs...)
+	msg := rec.endpoint
+	if msg == "" {
+		msg = "send"
+	}
+	slog.LogAttrs(ctx, level, msg, attrs...)
 }

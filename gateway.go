@@ -164,11 +164,11 @@ type ReceiverResponse struct {
 // requireAuth resolves the caller's key to a client, attaches the client and
 // a delivery record to the request context, and when the request ends records
 // its final status per client and writes its one delivery log line.
-func (gw *Gateway) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+func (gw *Gateway) requireAuth(endpoint string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		sw := &statusRecorder{ResponseWriter: w}
-		record := &sendRecord{}
+		record := &sendRecord{endpoint: endpoint}
 		client, ok := authenticate(gw.Config, r.Header.Get("Authorization"))
 		if !ok {
 			client = unauthenticatedClient
@@ -178,7 +178,7 @@ func (gw *Gateway) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			if status == 0 {
 				status = http.StatusOK
 			}
-			metricSendRequests.WithLabelValues(strconv.Itoa(status), client).Inc()
+			metricSendRequests.WithLabelValues(strconv.Itoa(status), client, endpoint).Inc()
 			logSend(r.Context(), record, client, status, started)
 		}()
 		if !ok {
@@ -192,6 +192,28 @@ func (gw *Gateway) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// requestCorrelationID takes the caller's correlation or request ID, or
+// makes one, and echoes it in the response.
+func requestCorrelationID(w http.ResponseWriter, r *http.Request, prefix string) string {
+	id := r.Header.Get(HeaderCorrelationID)
+	if id == "" {
+		id = r.Header.Get(HeaderRequestID)
+	}
+	if id == "" {
+		id = generateCorrelationID(prefix)
+	}
+	w.Header().Set(HeaderCorrelationID, id)
+	return id
+}
+
+func validParseMode(mode string) bool {
+	switch mode {
+	case "", "Markdown", "MarkdownV2", "HTML":
+		return true
+	}
+	return false
+}
+
 // HandleSend handles POST /send requests and routes them to the Telegram Bot API
 func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 	record := sendRecordFrom(r.Context())
@@ -200,15 +222,7 @@ func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	correlationID := r.Header.Get(HeaderCorrelationID)
-	if correlationID == "" {
-		correlationID = r.Header.Get(HeaderRequestID)
-	}
-	if correlationID == "" {
-		correlationID = generateCorrelationID("send")
-	}
-	w.Header().Set(HeaderCorrelationID, correlationID)
-	record.correlationID = correlationID
+	record.correlationID = requestCorrelationID(w, r, "send")
 
 	var req SendRequest
 	dec := json.NewDecoder(r.Body)
@@ -218,11 +232,13 @@ func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.ChatID == 0 {
-		if gw.Config.TelegramChatID != 0 {
-			req.ChatID = gw.Config.TelegramChatID
-		} else {
+		if gw.Config.TelegramChatID == 0 {
 			gw.failSend(w, record, http.StatusBadRequest, "chat_id is required")
 			return
+		}
+		req.ChatID = gw.Config.TelegramChatID
+		if req.MessageThreadID == 0 {
+			req.MessageThreadID = gw.Config.TelegramThreadID
 		}
 	}
 	record.setRequest(req)
@@ -230,12 +246,16 @@ func (gw *Gateway) HandleSend(w http.ResponseWriter, r *http.Request) {
 		gw.failSend(w, record, http.StatusBadRequest, "text is required")
 		return
 	}
-	if req.ParseMode != "" && req.ParseMode != "Markdown" && req.ParseMode != "MarkdownV2" && req.ParseMode != "HTML" {
+	if !validParseMode(req.ParseMode) {
 		gw.failSend(w, record, http.StatusBadRequest, "unsupported parse_mode")
 		return
 	}
 	if req.MessageThreadID < 0 {
 		gw.failSend(w, record, http.StatusBadRequest, "message_thread_id must be positive")
+		return
+	}
+	if dest := (Destination{ChatID: req.ChatID, MessageThreadID: req.MessageThreadID}); !gw.Config.allowsDestination(dest) {
+		gw.failSend(w, record, http.StatusForbidden, "destination "+dest.String()+" is not allowed for this gateway")
 		return
 	}
 
@@ -352,25 +372,21 @@ func (gw *Gateway) HandleUpdate(update tgbotapi.Update) {
 	cb := update.CallbackQuery
 	correlationID := generateCorrelationID("cb")
 
-	// If telegram_chat_id is configured (non-zero), enforce that the callback query
-	// originates from this chat to prevent unauthorized group/private chat callback triggers.
-	if gw.Config.TelegramChatID != 0 {
-		if cb.Message == nil || cb.Message.Chat.ID != gw.Config.TelegramChatID {
-			slog.Warn("Rejected callback query: originating chat ID does not match configured telegram_chat_id",
-				"expected", gw.Config.TelegramChatID,
-				"received", func() int64 {
-					if cb.Message != nil {
-						return cb.Message.Chat.ID
-					}
-					return 0
-				}(),
-				"callback_id", cb.ID,
-				"correlation_id", correlationID,
-			)
-			gw.answerCallback(cb.ID, "Unauthorized chat source", true)
-			metricCallbackForward.WithLabelValues("unauthorized", "unauthorized_chat").Inc()
-			return
-		}
+	// Accept callbacks only from the default chat and the allowed destinations,
+	// and only from allowed users, since any member of a group can press a button.
+	if !gw.Config.acceptsUpdateChat(callbackChatID(cb)) {
+		slog.Warn("Rejected callback query from a chat this gateway does not serve",
+			"received", callbackChatID(cb), "callback_id", cb.ID, "correlation_id", correlationID)
+		gw.answerCallback(cb.ID, "Unauthorized chat source", true)
+		metricCallbackForward.WithLabelValues("unauthorized", "unauthorized_chat").Inc()
+		return
+	}
+	if len(gw.Config.AllowedUserIDs) > 0 && (cb.From == nil || !gw.Config.allowsUser(cb.From.ID)) {
+		slog.Warn("Rejected callback query from a user not in allowed_user_ids",
+			"callback_id", cb.ID, "correlation_id", correlationID)
+		gw.answerCallback(cb.ID, "You are not allowed to use this button", true)
+		metricCallbackForward.WithLabelValues("unauthorized", "unauthorized_user").Inc()
+		return
 	}
 
 	data := cb.Data
@@ -401,6 +417,13 @@ func (gw *Gateway) HandleUpdate(update tgbotapi.Update) {
 		slog.Error("Error forwarding callback to receiver", "prefix", matchedPrefix, "target_url", targetURL, "correlation_id", correlationID, "error", err)
 		gw.answerCallback(cb.ID, "Receiver backend unreachable", true)
 	}
+}
+
+func callbackChatID(cb *tgbotapi.CallbackQuery) int64 {
+	if cb.Message == nil || cb.Message.Chat == nil {
+		return 0
+	}
+	return cb.Message.Chat.ID
 }
 
 // matchRoute returns the route whose prefix matches data. A prefix matches when
@@ -630,7 +653,8 @@ func (gw *Gateway) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 // Routes returns the configured HTTP handler for all gateway endpoints
 func (gw *Gateway) Routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/send", gw.requireAuth(gw.HandleSend))
+	mux.HandleFunc("/send", gw.requireAuth("send", gw.HandleSend))
+	mux.HandleFunc("/edit", gw.requireAuth("edit", gw.HandleEdit))
 	mux.HandleFunc("/health", gw.HandleHealth)
 	mux.HandleFunc("/ready", gw.HandleReady)
 	mux.Handle("/metrics", promhttp.Handler())

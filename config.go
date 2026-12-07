@@ -31,8 +31,12 @@ func (rl RateLimits) maxWait() time.Duration {
 
 // Config holds all gateway configuration loaded from a JSON file
 type Config struct {
-	TelegramBotToken string                  `json:"telegram_bot_token"`
-	TelegramChatID   int64                   `json:"telegram_chat_id"`
+	TelegramBotToken string `json:"telegram_bot_token"`
+	TelegramChatID   int64  `json:"telegram_chat_id"`
+	// TelegramThreadID is the default forum topic in TelegramChatID.
+	TelegramThreadID int                     `json:"telegram_thread_id,omitempty"`
+	Destinations     []Destination           `json:"destinations,omitempty"`
+	AllowedUserIDs   []int64                 `json:"allowed_user_ids,omitempty"`
 	Port             string                  `json:"port"`
 	GatewayAPIKey    string                  `json:"gateway_api_key"`
 	Clients          map[string]ClientConfig `json:"clients,omitempty"`
@@ -92,6 +96,12 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	if err := cfg.MessageRoutes.validate(); err != nil {
+		return nil, err
+	}
+	if err := applyDestinationSources(&cfg); err != nil {
+		return nil, err
+	}
+	if err := cfg.validateDestinations(); err != nil {
 		return nil, err
 	}
 	clientKeys, err := loadClientKeys(cfg.Clients, cfg.GatewayAPIKey)
